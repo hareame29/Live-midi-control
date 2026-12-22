@@ -5,7 +5,7 @@
 <style>
 body{margin:0;background:#171a2b;color:#eef0fa;font:15px/1.5 system-ui,sans-serif;padding:12px}
 #mood{font-size:44px;font-weight:800;padding:14px;border-radius:6px;background:#3b4060}
-#v{width:100%;border-radius:6px;margin:10px 0;background:#000}
+#v{display:block;max-width:100%;max-height:55vh;margin-inline:auto!important;border-radius:6px;margin:10px 0;background:#000}
 button,select,input{font:inherit;padding:8px;border-radius:6px;border:1px solid #666d99;background:#252a45;color:inherit}
 input{width:4em}.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
 label.m{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0}
@@ -18,6 +18,7 @@ label.m{display:flex;justify-content:space-between;align-items:center;gap:8px;ma
 <select id="cam"><option value="environment">背面カメラ</option><option value="user">前面カメラ</option></select>
 <label><input type="checkbox" id="auto" checked> 自動切り替え</label>
 </div>
+<div class="row"><button id="rot">映像を90°回転</button></div>
 <div class="row">MIDI出力 <select id="out"></select></div>
 <div class="row">Ch <input id="ch" type="number" value="1" min="1" max="16">
 解析間隔(秒) <input id="iv" type="number" value="3" min="1">
@@ -97,11 +98,26 @@ onmessage=async e=>{
   }catch(err){postMessage({error:err.message})}
 };`;
 let worker,vid,raf;
-function draw(src,w,h){
-  const c=$('v');
-  if(c.width!==w||c.height!==h){c.width=w;c.height=h}
-  c.getContext('2d').drawImage(src,0,0,w,h);
+const turns={};
+const rotKey=()=>'rot_'+$('cam').value+(matchMedia('(orientation:portrait)').matches?'_p':'_l');
+function rotation(w,h){
+  const k=rotKey();
+  if(turns[k]===undefined){
+    let saved=null;try{saved=localStorage.getItem(k)}catch(e){}
+    turns[k]=saved!==null?+saved:(k.endsWith('_p')&&w>h?90:0);
+  }
+  return turns[k];
 }
+function draw(src,w,h){
+  const c=$('v'),r=rotation(w,h),swap=r%180!==0,cw=swap?h:w,ch=swap?w:h;
+  if(c.width!==cw||c.height!==ch){c.width=cw;c.height=ch}
+  const x=c.getContext('2d');
+  x.save();x.translate(cw/2,ch/2);x.rotate(r*Math.PI/180);x.drawImage(src,-w/2,-h/2,w,h);x.restore();
+}
+$('rot').onclick=()=>{
+  const k=rotKey();turns[k]=((turns[k]||0)+90)%360;prev=null;
+  try{localStorage.setItem(k,turns[k])}catch(e){}
+};
 function stopCamera(){
   worker&&worker.postMessage('stop');worker=null;
   cancelAnimationFrame(raf);
