@@ -5,14 +5,14 @@
 <style>
 body{margin:0;background:#171a2b;color:#eef0fa;font:15px/1.5 system-ui,sans-serif;padding:12px}
 #mood{font-size:44px;font-weight:800;padding:14px;border-radius:6px;background:#3b4060}
-video{width:100%;border-radius:6px;margin:10px 0;background:#000}
+#v{width:100%;border-radius:6px;margin:10px 0;background:#000}
 button,select,input{font:inherit;padding:8px;border-radius:6px;border:1px solid #666d99;background:#252a45;color:inherit}
 input{width:4em}.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
 label.m{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0}
 </style></head><body>
 <div id="mood">停止中</div>
 <div id="info">「開始」を押してください</div>
-<video id="v" playsinline muted></video>
+<canvas id="v" width="1280" height="720"></canvas>
 <div class="row">
 <button id="start">開始</button>
 <select id="cam"><option value="environment">背面カメラ</option><option value="user">前面カメラ</option></select>
@@ -81,14 +81,63 @@ async function analyze(){
   }catch(e){log('解析エラー: '+e.message)}
   timer=setTimeout(analyze,Math.max(1,+$('iv').value||3)*1000);
 }
-async function camera(){
+const WORKER=`let track,reader;
+onmessage=async e=>{
+  if(e.data==='stop'){track&&track.stop();close();return}
+  try{
+    track=e.data;
+    reader=new MediaStreamTrackProcessor({track}).readable.getReader();
+    let t=0;
+    for(;;){
+      const {value:f,done}=await reader.read();
+      if(done)break;
+      if(performance.now()-t>100){t=performance.now();const b=await createImageBitmap(f);postMessage(b,[b])}
+      f.close();
+    }
+  }catch(err){postMessage({error:err.message})}
+};`;
+let worker,vid,raf;
+function draw(src,w,h){
+  const c=$('v');
+  if(c.width!==w||c.height!==h){c.width=w;c.height=h}
+  c.getContext('2d').drawImage(src,0,0,w,h);
+}
+function stopCamera(){
+  worker&&worker.postMessage('stop');worker=null;
+  cancelAnimationFrame(raf);
+  if(vid){vid.srcObject=null;vid=null}
   stream&&stream.getTracks().forEach(t=>t.stop());
+}
+function viaWorker(){
+  return new Promise((ok,ng)=>{
+    const w=new Worker(URL.createObjectURL(new Blob([WORKER],{type:'text/javascript'})));
+    const copy=stream.getVideoTracks()[0].clone();
+    const fail=m=>{clearTimeout(to);w.terminate();copy.stop();ng(new Error(m))};
+    const to=setTimeout(()=>fail('映像が届きません'),3000);
+    w.onmessage=e=>{
+      if(e.data.error){fail(e.data.error);return}
+      clearTimeout(to);draw(e.data,e.data.width,e.data.height);e.data.close();worker=w;ok();
+    };
+    w.onerror=()=>fail('Workerエラー');
+    try{w.postMessage(copy,[copy])}catch(e){fail(e.message)}
+  });
+}
+async function camera(){
+  stopCamera();
   stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:$('cam').value,width:{ideal:1920},height:{ideal:1080}}});
-  $('v').srcObject=stream;await $('v').play();prev=null;
+  prev=null;
+  try{await viaWorker();log('映像: アプリ内表示')}
+  catch(e){
+    log('映像: 通常方式('+e.message+')');
+    vid=document.createElement('video');vid.muted=true;vid.playsInline=true;vid.setAttribute('playsinline','');
+    vid.srcObject=stream;await vid.play();
+    const loop=()=>{if(!vid)return;if(vid.videoWidth)draw(vid,vid.videoWidth,vid.videoHeight);raf=requestAnimationFrame(loop)};
+    loop();
+  }
 }
 $('cam').onchange=()=>running&&camera();
 $('start').onclick=async()=>{
-  if(running){running=false;clearTimeout(timer);stream.getTracks().forEach(t=>t.stop());$('start').textContent='開始';$('mood').textContent='停止中';return}
+  if(running){running=false;clearTimeout(timer);stopCamera();$('start').textContent='開始';$('mood').textContent='停止中';return}
   $('start').disabled=true;
   try{
     await initMidi();
