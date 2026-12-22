@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>客席シーケンサー</title>
+<style>
+body{margin:0;background:#171a2b;color:#eef0fa;font:15px/1.5 system-ui,sans-serif;padding:12px}
+#mood{font-size:44px;font-weight:800;padding:14px;border-radius:6px;background:#3b4060}
+video{width:100%;border-radius:6px;margin:10px 0;background:#000}
+button,select,input{font:inherit;padding:8px;border-radius:6px;border:1px solid #666d99;background:#252a45;color:inherit}
+input{width:4em}.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
+label.m{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0}
+</style></head><body>
+<div id="mood">停止中</div>
+<div id="info">「開始」を押してください</div>
+<video id="v" playsinline muted></video>
+<div class="row">
+<button id="start">開始</button>
+<select id="cam"><option value="environment">背面カメラ</option><option value="user">前面カメラ</option></select>
+<label><input type="checkbox" id="auto" checked> 自動切り替え</label>
+</div>
+<div class="row">MIDI出力 <select id="out"></select></div>
+<div class="row">Ch <input id="ch" type="number" value="1" min="1" max="16">
+解析間隔(秒) <input id="iv" type="number" value="3" min="1">
+連続回数 <input id="need" type="number" value="3" min="1"></div>
+<div id="maps"></div>
+<div id="log"></div>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const M={calm:['静か','#3b4060',1],excited:['盛り上がり','#c2410c',2],surprise:['驚き','#7c3aed',3],heavy:['重い空気','#0f6b78',4]};
+let midi,stream,timer,last,candidate,count=0,current,running=false,prev;
+for(const k in M){
+  $('maps').insertAdjacentHTML('beforeend',`<label class="m">${M[k][0]}<span>PC <input id="p_${k}" type="number" min="1" max="128" value="${M[k][2]}"> <button data-k="${k}">送信</button></span></label>`);
+}
+$('maps').onclick=async e=>{const k=e.target.dataset.k;if(k){await initMidi();send(k)}};
+function log(t){$('log').textContent=t}
+async function initMidi(){
+  if(midi)return;
+  if(!navigator.requestMIDIAccess){log('このブラウザはWeb MIDI非対応です(解析のみ動きます)');return}
+  try{midi=await navigator.requestMIDIAccess()}catch(e){log('MIDIが許可されませんでした');return}
+  const list=()=>{const s=$('out').value;$('out').innerHTML='';
+    midi.outputs.forEach(o=>$('out').add(new Option(o.name,o.id)));
+    if(midi.outputs.has(s))$('out').value=s;
+    if(!midi.outputs.size)log('MIDI機器が見つかりません。ケーブルを確認してください')};
+  midi.onstatechange=list;list();
+}
+function send(k){
+  const o=midi&&midi.outputs.get($('out').value);
+  const pc=Math.min(128,Math.max(1,+$('p_'+k).value||1));
+  const ch=Math.min(16,Math.max(1,+$('ch').value||1));
+  if(!o){log('送信先がありません');return}
+  o.send([0xC0|(ch-1),pc-1]);current=k;
+  log(`送信: ${M[k][0]} → PC ${pc} (Ch ${ch})`);
+}
+const small=document.createElement('canvas');small.width=64;small.height=36;
+function motion(){
+  const c=small.getContext('2d',{willReadFrequently:true});
+  c.drawImage($('v'),0,0,64,36);
+  const d=c.getImageData(0,0,64,36).data,g=[];
+  for(let i=0;i<d.length;i+=4)g.push((d[i]+d[i+1]+d[i+2])/3);
+  const m=prev?g.reduce((s,x,i)=>s+Math.abs(x-prev[i]),0)/g.length:0;
+  prev=g;return m;
+}
+async function analyze(){
+  if(!running)return;
+  try{
+    const move=motion();
+    const faces=await faceapi.detectAllFaces($('v'),new faceapi.TinyFaceDetectorOptions({inputSize:608,scoreThreshold:0.4})).withFaceExpressions();
+    const avg=key=>faces.length?faces.reduce((s,f)=>s+f.expressions[key],0)/faces.length:0;
+    const happy=avg('happy'),sur=avg('surprised'),neg=avg('sad')+avg('angry')+avg('fearful')+avg('disgusted');
+    let k=null;
+    if(happy>0.4||move>18)k='excited';
+    else if(sur>0.2)k='surprise';
+    else if(neg>0.3)k='heavy';
+    else if(faces.length)k='calm';
+    count=k&&k===candidate?count+1:(k?1:0);candidate=k;
+    if(k){$('mood').textContent=M[k][0];$('mood').style.background=M[k][1]}
+    else $('mood').textContent='顔が見えません';
+    $('info').textContent=`顔 ${faces.length} / 笑顔 ${(happy*100).toFixed(0)}% / 驚き ${(sur*100).toFixed(0)}% / 動き ${move.toFixed(1)}`;
+    if($('auto').checked&&k&&count>=+$('need').value&&k!==current)send(k);
+  }catch(e){log('解析エラー: '+e.message)}
+  timer=setTimeout(analyze,Math.max(1,+$('iv').value||3)*1000);
+}
+async function camera(){
+  stream&&stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:$('cam').value,width:{ideal:1920},height:{ideal:1080}}});
+  $('v').srcObject=stream;await $('v').play();prev=null;
+}
+$('cam').onchange=()=>running&&camera();
+$('start').onclick=async()=>{
+  if(running){running=false;clearTimeout(timer);stream.getTracks().forEach(t=>t.stop());$('start').textContent='開始';$('mood').textContent='停止中';return}
+  $('start').disabled=true;
+  try{
+    await initMidi();
+    $('info').textContent='モデル読み込み中…';
+    const url='https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
+    await faceapi.nets.tinyFaceDetector.loadFromUri(url);
+    await faceapi.nets.faceExpressionNet.loadFromUri(url);
+    await camera();
+    running=true;current=null;count=0;$('start').textContent='停止';
+    navigator.wakeLock?.request('screen').catch(()=>{});
+    analyze();
+  }catch(e){$('info').textContent='開始できません: '+e.message}
+  $('start').disabled=false;
+};
+</script></body></html>
